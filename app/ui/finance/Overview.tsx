@@ -87,7 +87,7 @@ export function Overview() {
   </>
 }
 
-function CutForm({ record }: { record: CutSettings }) {
+export function CutForm({ record }: { record: CutSettings }) {
   const { t } = useI18n()
   const { queries } = useFinance()
   const client = useQueryClient()
@@ -98,7 +98,7 @@ function CutForm({ record }: { record: CutSettings }) {
     validate({ startDay: /^\d+$/.test(day) && startDay >= 1 && startDay <= 31 })
     return signal => saveSettings({ frequency, startDay }, signal)
   }, {
-    resource: 'settings', id: 'settings', label: 'Configure period',
+    resource: 'settings', id: 'settings', label: 'Configure period', revision: record.revision,
     intent: { resource: 'settings', action: 'save', value: { frequency: frequency === 'SEMIMONTHLY' ? frequency : 'MONTHLY', startDay: Number(day) } },
     draft: { frequency, startDay: day }, editor: <CutForm record={record} />,
     onConfirmed: settings => client.setQueryData(queries.settings().queryKey, settings),

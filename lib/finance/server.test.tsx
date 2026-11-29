@@ -6,16 +6,20 @@ it('uses direct no-store reads and separate hydrated caches for concurrent accou
   vi.stubGlobal('fetch',vi.fn(async (_url,init:RequestInit)=>{
     const owner=new Headers(init.headers).get('Cookie')!
     expect(init.cache).toBe('no-store')
-    return new Response('{"items":[{"id":9007199254740993,"name":"'+owner+'"}]}')
+    return new Response('{"items":[{"id":9007199254740993,"name":"'+owner+'"}]}', { headers: {
+      'X-Finance-Sync': '1', 'X-Finance-Account': owner.slice('JSESSIONID='.length), 'X-Finance-Time-Zone': 'UTC',
+    } })
   }))
   const [a, b] = await Promise.all([
     loadFinanceSection('a', 'account-a', 'categories', {}),
     loadFinanceSection('b', 'account-b', 'categories', {}),
   ])
-  const stateA = JSON.stringify(a.getQueriesData({})), stateB = JSON.stringify(b.getQueriesData({}))
+  const stateA = JSON.stringify(a.client.getQueriesData({})), stateB = JSON.stringify(b.client.getQueriesData({}))
   expect(fetch).toHaveBeenCalledTimes(2)
   expect(stateA).toContain('9007199254740993');expect(stateA).toContain('account-a');expect(stateA).not.toContain('account-b')
   expect(stateB).toContain('account-b');expect(stateB).not.toContain('JSESSIONID=a')
+  expect(a.sync).toEqual({ owner: 'a', timeZone: 'UTC' })
+  expect(b.sync).toEqual({ owner: 'b', timeZone: 'UTC' })
 })
 
 it.each([
@@ -55,7 +59,7 @@ it('accepts an empty protected result and rejects a session denied by Spring', a
     .mockResolvedValueOnce(Response.json({ items: [] }))
     .mockResolvedValueOnce(new Response(null, { status: 401 }))
   vi.stubGlobal('fetch', fetch)
-  const client = await loadFinanceSection('a', 'tag-a', 'categories', {})
+  const { client } = await loadFinanceSection('a', 'tag-a', 'categories', {})
   expect(client.getQueryData(['finance', 'tag-a', 'categories'])).toEqual({ items: [] })
   await expect(loadFinanceSection('b', 'tag-b', 'categories', {})).rejects.toMatchObject({ status: 401 })
   expect(fetch).toHaveBeenCalledTimes(2)

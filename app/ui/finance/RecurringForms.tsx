@@ -1,7 +1,7 @@
 'use client'
 import { CalendarField } from './CalendarField'
 
-import { validId } from '@/lib/api/finance-json'
+import { editableFinanceId } from '@/lib/finance/offline-order'
 import { calendarDate } from '@/lib/finance/contracts'
 import { validAmount } from '@/lib/finance/money'
 import { payRecurring, saveRecord } from '@/lib/finance/services'
@@ -28,7 +28,7 @@ export function RecurringForm({ record }: { record?: RecurringPayment }) {
   const save = useSave(() => {
     validate({
       name: nameValid(name),
-      categoryId: validId(categoryId),
+      categoryId: editableFinanceId(categoryId),
       amount: validAmount(amount),
       firstDueDate: calendarDate(date),
       totalInstallments: !installment || /^[1-9]\d*$/.test(count) && BigInt(count) <= 2147483647n,

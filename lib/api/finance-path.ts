@@ -13,6 +13,10 @@ export function financePath(path: string[], query: URLSearchParams, method: stri
   }
   if (resource === 'financial-summary' && path.length === 1) methods = ['GET']
   if (resource === 'financial-summary' && id === 'settings' && path.length === 2) methods = ['GET', 'PUT']
+  if (resource === 'push-subscriptions' && path.length === 2) {
+    if (id === 'key') methods = ['GET']
+    else if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) methods = ['GET', 'PUT', 'DELETE']
+  }
   if (resource === 'recurring-payments' && id === 'summary' && path.length === 2) methods = ['GET']
   if (resource === 'savings-pots' && path.length === 3 && validId(id) && ['deposits', 'withdrawals', 'restore'].includes(action)) methods = ['POST']
   if (resource === 'recurring-payments' && path.length === 4 && validId(id) && action === 'payments' && validMonth(month)) methods = ['PUT']

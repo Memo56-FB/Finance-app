@@ -1,4 +1,4 @@
-export type Category = { id: string; name: string }
+export type Category = { id: string; name: string; revision?: string }
 export type BudgetWarning = { budgetId: string; categoryId: string; month: string; limitReached: boolean; exceededAmount: string }
 export type Transaction = Category & {
   categoryId: string | null; categoryName: string | null; transactionDate: string; amount: string
@@ -6,13 +6,13 @@ export type Transaction = Category & {
   recurringPaymentId: string | null; occurrenceId: string | null; openingBalance: boolean; budgetWarnings: BudgetWarning[]
 }
 export type Budget = {
-  id: string; categoryId: string; categoryName: string; spendingLimit: string; color: string; month: string
+  id: string; revision?: string; categoryId: string; categoryName: string; spendingLimit: string; color: string; month: string
   spent: string; available: string; limitReached: boolean; exceededAmount: string
 }
 export type Pot = Category & { targetAmount: string; balance: string; color: string }
 export type PotDeletion = { id: string; deletedAt: string; restoreUntil: string; serverTime?:string }
 export type Summary = { periodStart: string; periodEnd: string; currentBalance: string; income: string; expenses: string }
-export type CutSettings = { frequency: 'MONTHLY' | 'SEMIMONTHLY'; startDay: number }
+export type CutSettings = { frequency: 'MONTHLY' | 'SEMIMONTHLY'; startDay: number; revision?: string }
 export type RecurringPayment = Category & {
   categoryId: string; categoryName: string; type: 'SUBSCRIPTION' | 'INSTALLMENT'; amount: string; firstDueDate: string
   billingDay: number; totalInstallments: number | null; intervalMonths: number; paidInstallments: string; month: string; dueDate: string | null

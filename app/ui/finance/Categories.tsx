@@ -1,7 +1,7 @@
 'use client'
 import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
-import { validId } from '@/lib/api/finance-json'
+import { editableFinanceId } from '@/lib/finance/offline-order'
 import { Button } from '@/components/ui/button'
 import { ControlledLabel, useI18n } from '@/lib/i18n/client'
 import { useFinance } from '@/lib/finance/AccountScope'
@@ -16,7 +16,7 @@ export function Categories() {
   const {queries}=useFinance(),query=useQuery(queries.categories()),{t}=useI18n()
   const items = useCategoryView(query.data)
   return <><PageHeader title="Categories"><NewDialog title="Add category">{<CategoryForm/>}</NewDialog></PageHeader><section className={panel}><QueryMessage query={query} fallback={items ? null : undefined}/>
-    {items && (items.length ? <table className="w-full text-left text-preset-4"><thead className="border-b border-line text-ink-muted"><tr><th className="py-150">{t('Name')}</th><th className="w-12"><span className="sr-only">{t('Actions')}</span></th></tr></thead><tbody>{items.map(category=><tr key={category.id} className="border-b border-line last:border-none"><td className="py-200 break-words [overflow-wrap:anywhere]">{category.name}</td><td>{validId(category.id) && <RowActions name={category.name} recordId={category.id} edit={<CategoryForm record={category}/>} remove={<DeleteForm resource="categories" id={category.id} name={category.name}/>}/>}</td></tr>)}</tbody></table> : <Empty label="No categories yet."/>)}
+    {items && (items.length ? <table className="w-full text-left text-preset-4"><thead className="border-b border-line text-ink-muted"><tr><th className="py-150">{t('Name')}</th><th className="w-12"><span className="sr-only">{t('Actions')}</span></th></tr></thead><tbody>{items.map(category=><tr key={category.id} className="border-b border-line last:border-none"><td className="py-200 break-words [overflow-wrap:anywhere]">{category.name}</td><td>{editableFinanceId(category.id) && <RowActions name={category.name} recordId={category.id} edit={<CategoryForm record={category}/>} remove={<DeleteForm resource="categories" id={category.id} name={category.name} revision={category.revision}/>}/>}</td></tr>)}</tbody></table> : <Empty label="No categories yet."/>)}
   </section></>
 }
 export function GuestCategories() {

@@ -21,7 +21,7 @@ import { Money, useI18n } from '@/lib/i18n/client'
 import type { Budget } from '@/lib/finance/types'
 import type { BudgetView } from '@/lib/finance/optimistic'
 import { Skeleton } from '@/components/ui/skeleton'
-import { validId } from '@/lib/api/finance-json'
+import { editableFinanceId } from '@/lib/finance/offline-order'
 import { colorHex } from '@/lib/finance/colors'
 import { validAmount } from '@/lib/finance/money'
 import { saveRecord } from '@/lib/finance/services'
@@ -65,13 +65,13 @@ function LatestExpenses({budget}:{budget:Budget}) {
 }
 function BudgetCard({budget}:{budget:BudgetView}) {
   const {t}=useI18n()
-  const record = validId(budget.id) && budget.spent !== null && budget.available !== null
-    ? { ...budget, spent: budget.spent, available: budget.available }
+  const record = editableFinanceId(budget.id)
+    ? { ...budget, spent: budget.spent ?? '0.00', available: budget.available ?? budget.spendingLimit }
     : undefined
-  return <article className={panel}><header className="flex items-center justify-between gap-150"><div className="flex items-center gap-200 min-w-0"><span className="h-4 w-4 shrink-0 rounded-none" style={{backgroundColor:budget.color}}/><h2 className="text-preset-2 break-words [overflow-wrap:anywhere]">{budget.categoryName}</h2></div>{record && <RowActions name={budget.categoryName} recordId={budget.id} contentClassName={financeDialog} edit={<BudgetForm record={record}/>} remove={<DeleteForm resource="budgets" id={budget.id} name={budget.categoryName}/>}/>}</header>
+  return <article className={panel}><header className="flex items-center justify-between gap-150"><div className="flex items-center gap-200 min-w-0"><span className="h-4 w-4 shrink-0 rounded-none" style={{backgroundColor:budget.color}}/><h2 className="text-preset-2 break-words [overflow-wrap:anywhere]">{budget.categoryName}</h2></div>{record && <RowActions name={budget.categoryName} recordId={budget.id} contentClassName={financeDialog} edit={<BudgetForm record={record}/>} remove={<DeleteForm resource="budgets" id={budget.id} name={budget.categoryName} revision={budget.revision}/>}/>}</header>
     <div className="grid gap-200"><p className="text-preset-4 text-ink-muted break-all">{t('Maximum of')} <Money value={budget.spendingLimit}/></p>{budget.spent === null ? <Skeleton className="h-2 w-full"/> : <Progress aria-label={`${budget.categoryName} ${t('spending')}`} max={100} value={moneyRatio(budget.spent,budget.spendingLimit)} color={budget.color}/>}
     <dl className="grid grid-cols-2 gap-200"><div className="flex gap-200"><span className="h-full w-1 shrink-0 rounded-none" style={{backgroundColor:budget.color}}/><div className="grid gap-50 min-w-0"><dt className="text-preset-5 text-ink-muted">{t('Spent')}</dt><dd className="text-preset-4-bold break-all">{budget.spent === null ? <Skeleton className="h-4 w-16"/> : <Money value={budget.spent}/>}</dd></div></div><div className="flex gap-200"><span className="h-full w-1 shrink-0 rounded-none bg-background"/><div className="grid gap-50 min-w-0"><dt className="text-preset-5 text-ink-muted">{t('Free')}</dt><dd className="text-preset-4-bold break-all">{budget.available === null ? <Skeleton className="h-4 w-16"/> : <Money value={budget.available}/>}</dd></div></div></dl></div>
-    {budget.limitReached && <p className="text-preset-5 text-red">{t('Budget limit reached.')} {t('Budget exceeded by')} <Money value={budget.exceededAmount}/></p>}{record ? <LatestExpenses budget={record}/> : <LoadingRegion><Skeleton className="h-16 w-full"/></LoadingRegion>}
+    {budget.limitReached && <p className="text-preset-5 text-red">{t('Budget limit reached.')} {t('Budget exceeded by')} <Money value={budget.exceededAmount}/></p>}{record && budget.spent !== null ? <LatestExpenses budget={record}/> : <LoadingRegion><Skeleton className="h-16 w-full"/></LoadingRegion>}
   </article>
 }
 export function Budgets() {
@@ -125,7 +125,7 @@ function BudgetCategoryPicker({ options, value, onChange, onAdd, triggerRef, cat
   </div>
 }
 
-function BudgetForm({ record }: { record?: Budget }) {
+export function BudgetForm({ record }: { record?: Budget }) {
   const { t } = useI18n()
   const { queries } = useFinance()
   const budgets = useQuery(queries.budgets())
@@ -135,7 +135,7 @@ function BudgetForm({ record }: { record?: Budget }) {
   const usedCategories = new Set(visibleBudgets?.filter(budget => budget.id !== record?.id).map(budget => budget.categoryId))
   const [categoryId, setCategory] = useDraftField('categoryId', record?.categoryId ?? '')
   const activeCategory = categoryRows?.find(category => category.id === categoryId)
-  const canUseCategory = validId(categoryId) && !usedCategories.has(categoryId) && Boolean(activeCategory || record?.categoryId === categoryId)
+  const canUseCategory = editableFinanceId(categoryId) && !usedCategories.has(categoryId) && Boolean(activeCategory || record?.categoryId === categoryId)
   const [limit, setLimit] = useDraftField('spendingLimit', record?.spendingLimit ?? '')
   const [color, setColor] = useDraftField('color', record?.color ?? colorHex.green)
   const save = useSave(() => {
@@ -164,7 +164,7 @@ function BudgetForm({ record }: { record?: Budget }) {
   if (record) return renderForm(<CategoryField value={canUseCategory ? categoryId : ''} onChange={setCategory}
     original={{id: record.categoryId, name: record.categoryName}} excludedIds={usedCategories} error={error('categoryId')}/>)
 
-  const options = categoryOptions((categoryRows ?? []).filter(category => validId(category.id)))
+  const options = categoryOptions((categoryRows ?? []).filter(category => editableFinanceId(category.id)))
     .filter(option => !usedCategories.has(option.value))
   return <NewDialog title="Add category" renderTrigger={(open, triggerRef, isOpen) => renderForm(<>
     <QueryMessage query={categories} fallback={categoryRows ? null : <FieldSkeleton/>}/>

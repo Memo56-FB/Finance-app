@@ -1,5 +1,5 @@
 'use client'
-import { validId } from '@/lib/api/finance-json'
+import { editableFinanceId } from '@/lib/finance/offline-order'
 import { RecurringRowsSkeleton, RecurringSummarySkeleton, recurringLayout, recurringListPanel, recurringTableColumns } from './RecurringLoading'
 import { useQuery } from '@tanstack/react-query'
 import { Check, Receipt } from '@phosphor-icons/react/dist/ssr'
@@ -15,6 +15,7 @@ import { DeleteForm } from './DeleteForm'
 import { Empty, financeDialog, NewDialog, PageHeader, QueryMessage, RowActions, usePaymentSummaryView, useRecurringView } from './common'
 import { ListToolbar, PagedNavigation, useFinancialSearch } from './Transactions'
 import { MonthControl } from './Budgets'
+import { PaymentReminders } from './PaymentReminders'
 
 export function installmentNumber(firstDueDate:string,month:string) {
   const [year,start]=firstDueDate.split('-').map(Number),[selectedYear,selectedMonth]=month.split('-').map(Number)
@@ -49,7 +50,7 @@ function RecurringRow({row}:{row:RecurringPayment}) {
     </div>
     <div role="cell" className="col-start-1 row-start-2 min-w-0 pl-[48px] md:col-start-2 md:row-start-1 md:pl-0"><PaymentDueDate row={row} className="flex"/></div>
     <p role="cell" className={`col-start-2 row-span-2 row-start-1 self-center text-right md:col-start-3 md:row-span-1 text-preset-4-bold break-all ${row.status === 'PENDING' || row.status === 'VOID' ? 'text-red' : 'text-ink'}`}><Money value={row.status === 'PAID' && row.paidAmount !== null ? row.paidAmount : row.amount}/></p>
-    <div role="cell" className="col-start-3 row-span-2 row-start-1 md:col-start-4 md:row-span-1">{validId(row.id) && <RowActions name={row.name} recordId={row.id} contentClassName={financeDialog} edit={<RecurringForm record={row}/>} remove={<DeleteForm resource="recurring-payments" id={row.id} name={row.name} recurring={row}/>} extra={['PENDING','VOID'].includes(row.status) ? {label:'Mark paid',content:<PaymentForm record={row}/>} : undefined}/>}</div>
+    <div role="cell" className="col-start-3 row-span-2 row-start-1 md:col-start-4 md:row-span-1">{editableFinanceId(row.id) && <RowActions name={row.name} recordId={row.id} contentClassName={financeDialog} edit={<RecurringForm record={row}/>} remove={<DeleteForm resource="recurring-payments" id={row.id} name={row.name} recurring={row}/>} extra={['PENDING','VOID'].includes(row.status) ? {label:'Mark paid',content:<PaymentForm record={row}/>} : undefined}/>}</div>
   </article>
 }
 export function Recurring() {
@@ -59,7 +60,7 @@ export function Recurring() {
   const visibleSummary = usePaymentSummaryView(summary.data, validMonth(month) ? month : undefined)
   const items = useRecurringView(query.data, filters, summary.data?.month)
   return <>
-    <PageHeader title="Recurring Bills"><NewDialog title="Add recurring payment" contentClassName={financeDialog}>{<RecurringForm/>}</NewDialog></PageHeader>
+    <PageHeader title="Recurring Bills"><PaymentReminders/><NewDialog title="Add recurring payment" contentClassName={financeDialog}>{<RecurringForm/>}</NewDialog></PageHeader>
     <MonthControl effective={summary.data?.month} onMonthChange={value => search.applyFilter('month', value)}/>
     <section className={recurringLayout}>
       <div className="min-w-0 xl:self-start">

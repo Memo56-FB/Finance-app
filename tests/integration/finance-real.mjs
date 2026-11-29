@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chromium, expect } from '@playwright/test'
 import { isLosslessNumber, parse, stringify, LosslessNumber } from 'lossless-json'
 
@@ -19,8 +19,8 @@ async function authenticate(target) {
   assert.equal((await target.request.post(origin+'/api/auth/register',{headers,data:{username,password}})).status(),201)
   assert.equal((await target.request.post(origin+'/api/auth/login',{headers,form:{username,password}})).status(),204)
 }
-async function request(method,path,data,expected=200,target=context) {
-  const headers={Origin:origin,'Content-Type':'application/json'}
+async function request(method,path,data,expected=200,target=context,extraHeaders={}) {
+  const headers={Origin:origin,'Content-Type':'application/json',...extraHeaders}
   if(method !== 'GET') {const token=await(await target.request.get(origin+'/api/auth/csrf')).json();headers[token.headerName]=token.token}
   const response=await target.request.fetch(origin+'/api/finance/'+path,{method,headers,...(data === undefined?{}:{data:encode(data)})})
   assert.equal(response.status(),expected,`${method} ${path}: expected ${expected}, received ${response.status()}`)
@@ -106,6 +106,16 @@ try {
     await request('GET',`savings-pots/${pot.id}`,undefined,404,second)
     const html=await(await second.request.get(origin+'/finance/transactions')).text()
     assert.ok(!html.includes('Historical correction'))
+    const session=(await context.cookies()).find(cookie=>cookie.name==='JSESSIONID').value
+    const tag=createHash('sha256').update('finance-session:').update(session).digest('base64url')
+    const syncHeaders={'x-finance-session':tag,'Idempotency-Key':randomUUID()}
+    const deferred={name:'Deferred contract'}
+    await request('POST','categories',deferred,401,second,syncHeaders)
+    const created=await request('POST','categories',deferred,201,context,syncHeaders)
+    assert.deepEqual(await request('POST','categories',deferred,201,context,syncHeaders),created)
+    const removing={...syncHeaders,'Idempotency-Key':randomUUID(),'If-Match':JSON.stringify(created.revision)}
+    await request('DELETE',`categories/${created.id}`,undefined,204,context,removing)
+    await request('DELETE',`categories/${created.id}`,undefined,204,context,removing)
   } finally {await second.close()}
   console.log('PASS: real Spring financial CRUD, filters, CSRF, precision, linked corrections, undo, recurring idempotency/VOID, historical categories, periods and account isolation.')
 } catch(error) {

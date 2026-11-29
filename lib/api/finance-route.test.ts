@@ -4,9 +4,9 @@ import { GET, POST, PUT, DELETE } from '@/app/api/finance/[...path]/route'
 import { sessionTag } from '@/lib/auth/session-tag'
 import { financePath } from './finance-path'
 
-afterEach(() => vi.unstubAllGlobals())
-function request(path: string, method = 'GET', options: { cookie?: string; origin?: string; token?: string; tag?: string; body?: string; signal?: AbortSignal } = {}) {
-  const headers: Record<string, string> = { Cookie: options.cookie ?? 'JSESSIONID=test', Origin: options.origin ?? 'http://localhost:3000', 'Content-Type': 'application/json' }
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
+function request(path: string, method = 'GET', options: { cookie?: string; origin?: string; token?: string; tag?: string; body?: string; signal?: AbortSignal; headers?: Record<string, string> } = {}) {
+  const headers: Record<string, string> = { Cookie: options.cookie ?? 'JSESSIONID=test', Origin: options.origin ?? 'http://localhost:3000', 'Content-Type': 'application/json', ...options.headers }
   if (options.tag) headers['x-finance-session'] = options.tag
   if (options.token) headers['X-CSRF-TOKEN'] = options.token
   return new NextRequest('http://localhost:3000/api/finance/' + path, { method, headers, signal: options.signal, ...(options.body ? { body: options.body } : {}) })
@@ -14,6 +14,35 @@ function request(path: string, method = 'GET', options: { cookie?: string; origi
 const context = (path: string) => ({ params: Promise.resolve({ path: path.split('?')[0].split('/') }) })
 
 describe('closed finance forwarding', () => {
+  it('binds deferred writes to a verified session and forwards the headers and empty receipt', async () => {
+    const key = '12345678-abcd-4512-abad-123456789abc'
+    const revision = '"87654321-abcd-4512-abad-123456789abc"'
+    const headers = { 'Idempotency-Key': key, 'If-Match': revision, 'X-Finance-Effective-Date': '2027-01-31' }
+    const fetch = vi.fn(async (_url: URL, init: RequestInit) => {
+      const upstream = new Headers(init.headers)
+      for (const [name, value] of Object.entries(headers)) expect(upstream.get(name)).toBe(value)
+      expect(upstream.has('x-finance-session')).toBe(false)
+      return new Response(null, { status: 204, headers: {
+        'X-Finance-Account': 'owner', 'X-Finance-Sync': '1', 'X-Finance-Time-Zone': 'America/Mexico_City',
+      } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const path = 'transactions/9007199254740993'
+    const options = { token: 'fresh', headers }
+    expect((await DELETE(request(path, 'DELETE', options), context(path))).status).toBe(401)
+    expect((await DELETE(request(path, 'DELETE', { ...options, tag: sessionTag('previous') }), context(path))).status).toBe(401)
+    const response = await DELETE(request(path, 'DELETE', { ...options, tag: sessionTag('test') }), context(path))
+    expect(response.status).toBe(204)
+    expect(response.headers.get('x-finance-account')).toBe('owner')
+    expect(response.headers.get('x-finance-sync')).toBe('1')
+    expect(response.headers.get('x-finance-time-zone')).toBe('America/Mexico_City')
+    expect(await response.text()).toBe('')
+    expect(fetch).toHaveBeenCalledOnce()
+    vi.stubEnv('FINANCE_SYNC_PAUSED', '1')
+    const paused = await DELETE(request(path, 'DELETE', { ...options, tag: sessionTag('test') }), context(path))
+    expect(paused.status).toBe(503)
+    expect(fetch).toHaveBeenCalledOnce()
+  })
   it('propagates an abandoned GET while a separate POST can finish once', async () => {
     const pending = Promise.withResolvers<Response>()
     const started = Promise.withResolvers<AbortSignal>()

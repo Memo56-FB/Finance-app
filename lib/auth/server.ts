@@ -11,6 +11,7 @@ export const getAccess = cache(async (): Promise<Access> => {
   if (jar.get('finance-guest')?.value === '1') return { kind: 'guest' }
   const session = jar.get('JSESSIONID')?.value
   if (!session) return { kind: 'anonymous' }
+  if (jar.get('finance-signing-out')?.value === sessionTag(session)) return { kind: 'anonymous' }
   try {
     const response = await upstream('me', { headers: { Cookie: 'JSESSIONID=' + encodeURIComponent(session) } })
     if (response.status === 401) return { kind: 'anonymous' }

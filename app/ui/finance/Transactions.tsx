@@ -14,6 +14,7 @@ import { CalendarDate, Money, useI18n } from '@/lib/i18n/client'
 import { useFinance } from '@/lib/finance/AccountScope'
 import { filtersFromURL } from '@/lib/finance/queries'
 import { validId } from '@/lib/api/finance-json'
+import { editableFinanceId } from '@/lib/finance/offline-order'
 import type { Transaction } from '@/lib/finance/types'
 import { calendarDate } from '@/lib/finance/contracts'
 import { categoryOptions } from '@/lib/finance/categories'
@@ -172,7 +173,7 @@ export function TransactionRows({rows,actions=false,showCategory=false}:{rows:Tr
       <p role="cell" className="col-start-1 row-start-2 text-preset-5 text-ink-muted break-words md:col-start-4 md:row-start-1">{row.categoryName ?? t('No category')}</p>
       <p role="cell" className="col-start-2 row-start-2 text-right text-preset-5 text-ink-muted md:col-start-5 md:row-start-1 md:text-left"><CalendarDate value={row.transactionDate}/></p>
       <div role="cell" className="col-start-2 row-start-1 min-w-0 text-right md:col-start-6 md:text-left"><p className="text-preset-4-bold text-ink break-all"><Money value={row.amount} signed/></p></div>
-      <div role="cell" className="col-start-3 row-span-2 row-start-1 md:col-start-7 md:row-span-1">{validId(row.id) && <RowActions name={row.name} recordId={row.id} contentClassName={financeDialog} edit={<TransactionForm record={row}/>} remove={<DeleteForm resource="transactions" id={row.id} name={row.name} linked={row.sourceType} before={row}/>}/>}</div>
+      <div role="cell" className="col-start-3 row-span-2 row-start-1 md:col-start-7 md:row-span-1">{editableFinanceId(row.id) && <RowActions name={row.name} recordId={row.id} contentClassName={financeDialog} edit={<TransactionForm record={row}/>} remove={<DeleteForm resource="transactions" id={row.id} name={row.name} linked={row.sourceType} before={row}/>}/>}</div>
     </article>)}</div>
   </div>
 }
@@ -184,7 +185,7 @@ export function Transactions() {
   return <><PageHeader title="Transactions"><NewDialog title="Add transaction">{<TransactionForm/>}</NewDialog></PageHeader><section className="bg-card mt-400 px-250 py-300 px-inset grid gap-300"><ListToolbar category search={search}/><QueryMessage query={query} fallback={items ? null : undefined}/>{items && <TransactionRows rows={items} actions/>}{query.data && <PagedNavigation data={query.data} applyFilter={search.applyFilter}/>}</section></>
 }
 
-function TransactionForm({ record }: { record?: Transaction }) {
+export function TransactionForm({ record }: { record?: Transaction }) {
   const { t } = useI18n()
   const { queries } = useFinance()
   const categories = useQuery(queries.categories())
@@ -198,7 +199,7 @@ function TransactionForm({ record }: { record?: Transaction }) {
   const save = useSave(() => {
     validate({
       name: nameValid(name),
-      categoryId: validId(categoryId) || nullable && categoryId === 'none',
+      categoryId: editableFinanceId(categoryId) || nullable && categoryId === 'none',
       transactionDate: calendarDate(date),
       amount: validAmount(amount),
     })

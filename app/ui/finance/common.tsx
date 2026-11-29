@@ -14,8 +14,13 @@ import { ApiError } from '@/lib/api/client'
 import { SessionRetry, useFinance, useAccountSession } from '@/lib/finance/AccountScope'
 import { financeKey, recentTransactionFilters } from '@/lib/finance/queries'
 import type { Resource } from '@/lib/finance/contracts'
-import type { Budget, BudgetWarning, Category, CutSettings, List, ListFilters, Page, PaymentRecorded, PaymentSummary, Pot, PotList, RecurringPayment, Summary, Transaction } from '@/lib/finance/types'
+import type { Budget, BudgetWarning, Category, CutSettings, List, ListFilters, Page, PaymentRecorded,
+  PaymentSummary, Pot, PotDeletion, PotList, RecurringPayment, Summary, Transaction } from '@/lib/finance/types'
 import { applyRecord, projectBudgets, projectSummary, recurringForMonth, sortFinancialRows, transactionMatches, transactionRows, type TransactionChange, type BudgetOperation, type SaveIntent } from '@/lib/finance/optimistic'
+import { acknowledgeOrder, cancelOrder, canUpload, enqueueOrder, listOrders, queueChannel, syncEvent, synchroniseOrders } from '@/public/finance-queue.mjs'
+import { parseFinance } from '@/lib/api/finance-json'
+import { prepareOfflineOrder, type StoredFinanceOrder } from '@/lib/finance/offline-order'
+import { OfflineOrderReview } from './OfflineOrderReview'
 import { cents, decimal } from '@/lib/finance/money'
 import { LoadingRegion, RowsSkeleton } from './Loading'
 import { cn } from '@/lib/utils'
@@ -27,6 +32,7 @@ export function PageHeader({title,children}:{title:Label;children?:ReactNode}) {
 export function QueryMessage({query, fallback = <RowsSkeleton/>}:{query:{isPending:boolean;isError:boolean;isRefetching?:boolean;data?:unknown;refetch:() => unknown};fallback?:ReactNode}) {
   const {t}=useI18n()
   const session = useAccountSession()
+  if (session?.offline && query.isPending) return <p role="status">{t('This data is not available offline.')}</p>
   if (query.isPending && session?.phase !== 'unavailable') return fallback && <LoadingRegion>{fallback}</LoadingRegion>
   if(query.isError) return <div role="alert" className="grid gap-150 text-red"><p>{t('Could not load data. Please retry.')}</p><Button type="button" variant="secondary" disabled={session?.phase !== 'active'} onClick={()=>void query.refetch()}>{t('Reload data')}</Button></div>
   return null
@@ -46,7 +52,9 @@ export function errorLabel(error:unknown,category=false):Label {
     if(error.status === 400) return 'Please review the marked fields.'
     if(error.status === 403) return 'Your security token expired. Please retry.'
     if(error.status === 404) return 'This record is no longer available. Reload the list.'
+    if(error.status === 412 || error.status === 424) return 'This change conflicts with the saved data. Reload and review it.'
     if(error.status === 409) return category ? 'This category is used by a budget or recurring payment.' : 'This change conflicts with the saved data. Reload and review it.'
+    if(error.status === 507) return 'Could not save on this device. Free up space and try again.'
   }
   return 'The result is uncertain. Reload data before trying again.'
 }
@@ -67,6 +75,7 @@ type SaveOptions<Result> = {
   editor?: ReactNode
   intent?: SaveIntent
   linked?: 'POT' | 'RECURRING_PAYMENT' | 'MANUAL'
+  revision?: string
   onConfirmed?: (result: Result, receivedAt: number) => void
 }
 type Operation = Omit<SaveOptions<unknown>, 'onConfirmed'> & {
@@ -76,6 +85,7 @@ type Operation = Omit<SaveOptions<unknown>, 'onConfirmed'> & {
   baselines: ReadonlyMap<string, unknown>
   state: 'pending' | 'rejected' | 'uncertain' | 'refreshing' | 'refresh'
   error?: unknown
+  durable?: StoredFinanceOrder
 }
 
 const DraftContext = createContext<Operation | null>(null)
@@ -83,6 +93,7 @@ type Operations = {
   operations: Operation[]
   recordKeys: ReadonlyMap<string, string>
   submit: <Result>(options: SaveOptions<Result>, execute: (signal?: AbortSignal) => Promise<Result>, replace?: number) => boolean
+  persist?: <Result>(options: SaveOptions<Result>, replace?: number) => Promise<boolean>
 }
 const OperationsContext = createContext<Operations | null>(null)
 
@@ -94,7 +105,8 @@ export function useDraftField(field: string, initial: string | (() => string)) {
 export function useSaveOperation() {
   const operations = useContext(OperationsContext)
   if (!operations) throw new Error('SaveOperations is required')
-  return operations.submit
+  return async <Result,>(options: SaveOptions<Result>, execute: (signal?: AbortSignal) => Promise<Result>) =>
+    operations.persist ? operations.persist(options) : operations.submit(options, execute)
 }
 
 function useVisibleOperations() {
@@ -212,7 +224,12 @@ export function useBudgetView(data: List<Budget> | undefined, month?: string) {
   const budgets = projectBudgets(base?.items ?? data?.items ?? [], budgetOperations, month)
   return budgets.map(record => {
     const categoryName = names.get(record.categoryId)
-    const row = categoryName ? { ...record, categoryName } : record
+    let row = categoryName ? { ...record, categoryName } : record
+    if (operations.some(operation => operation.durable?.group === 'budgets' &&
+        (operation.id === row.id || operation.key === row.id))) {
+      const confirmed = data?.items.find(item => item.id === row.id)
+      row = { ...row, limitReached: confirmed?.limitReached ?? false, exceededAmount: confirmed?.exceededAmount ?? '0.00' }
+    }
     const localKey = keys?.get('budgets:' + row.id) ?? row.localKey
     if (!base || row.spent === null || !changes.length) return localKey ? { ...row, localKey } : row
     const expense = (transaction?: Transaction) => transaction?.categoryId === row.categoryId &&
@@ -378,22 +395,182 @@ function affectedQueries(operation: Pick<Operation, 'resource' | 'linked'>) {
 }
 
 function showOperation(operation: Operation) {
+  if (operation.durable && operation.state === 'pending') return true
   return operation.state !== 'refreshing' && !(operation.state === 'pending' && operation.intent)
 }
 
+function UndoLocalPot({ owner, order, onChange }: { owner: string; order: StoredFinanceOrder; onChange: () => void }) {
+  const { t } = useI18n()
+  const deadline = order.createdAt + 10_000
+  const [expired, setExpired] = useState(() => Date.now() >= deadline)
+  useEffect(() => {
+    const timer = setTimeout(() => setExpired(true), Math.max(0, deadline - Date.now()))
+    return () => clearTimeout(timer)
+  }, [deadline])
+  if (expired) return <p>{t('The undo window has expired.')}</p>
+  return <Button type="button" variant="secondary" onClick={() => {
+    void cancelOrder(owner, order.sequence, true).then(cancelled => {
+      if (cancelled) onChange()
+      else setExpired(true)
+    })
+  }}>{t('Undo')}</Button>
+}
+
+function UndoConfirmedPot({ order, restore }: { order: StoredFinanceOrder; restore: (pot: Pot) => Promise<boolean> }) {
+  const { t } = useI18n()
+  const deletion = order.payload && order.receivedAt ? parseFinance(order.payload) as PotDeletion : null
+  const received = order.receivedAt ?? 0
+  const server = order.serverDate ? Date.parse(order.serverDate) : received
+  const deadline = deletion ? received + Math.min(10_000, Math.max(0, Date.parse(deletion.restoreUntil) - server)) : 0
+  const [hidden, setHidden] = useState(() => Date.now() >= deadline)
+  useEffect(() => {
+    const timer = setTimeout(() => setHidden(true), Math.max(0, deadline - Date.now()))
+    return () => clearTimeout(timer)
+  }, [deadline])
+  if (hidden || !deletion || order.intent.resource !== 'savings-pots' || order.intent.action !== 'delete' || !order.intent.before) return null
+  const pot = { ...order.intent.before, id: deletion.id }
+  return <div role="status" className="flex items-center gap-100">
+    <p>{t('Pot deleted.')} {pot.name}</p>
+    <Button type="button" variant="secondary" onClick={() => {
+      if (Date.now() >= deadline) setHidden(true)
+      else void restore(pot).then(accepted => { if (accepted) setHidden(true) }).catch(() => {})
+    }}>{t('Undo')}</Button>
+  </div>
+}
+
 export function SaveOperations({ children }: { children: ReactNode }) {
-  const { account, canAct, whenVerified, operationSignal, notify, phase, queries, concealed } = useFinance()
+  const { account, canAct, whenVerified, operationSignal, notify, phase, queries, concealed, sync, offline, sessionTag } = useFinance()
+  const owner = process.env.NODE_ENV === 'production' ? sync?.owner : undefined
   const client = useQueryClient()
   const { t } = useI18n()
   const records = useRef<Operation[]>([])
   const next = useRef(0)
   const [recordKeys, setRecordKeys] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [operations, setOperations] = useState<Operation[]>([])
+  const [durableOrders, setDurableOrders] = useState<StoredFinanceOrder[]>([])
+  const [confirmedOrders, setConfirmedOrders] = useState<StoredFinanceOrder[]>([])
+  const [potDeletions, setPotDeletions] = useState<StoredFinanceOrder[]>([])
+  const [openedAt] = useState(() => Date.now())
+  const [canonicalIds, setCanonicalIds] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const seenOrders = useRef(new Set<number>())
+  const refreshedOrders = useRef(new Set<number>())
+  const durableCallbacks = useRef(new Map<number, SaveOptions<unknown>['onConfirmed']>())
+  const readingOrders = useRef<() => Promise<void>>(async () => {})
+  const sendOrders = useRef<() => void>(() => {})
   const [verified, setVerified] = useState<number[]>([])
   const [editing, setEditing] = useState<Operation | null>(null)
   const reviewButton = useRef<HTMLButtonElement | null>(null)
   const reviewOpen = useRef(false)
   const mutation = useMutation({ mutationFn: (execute: () => Promise<unknown>) => execute(), retry: false, networkMode: 'always' })
+
+  useEffect(() => {
+    if (!owner || phase !== 'active') return
+    let active = true
+    let readSequence = 0
+    let inFlight = false
+    const network = (navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection
+
+    async function load() {
+      const sequence = ++readSequence
+      const orders = await listOrders(owner!)
+      if (!active || sequence !== readSequence) return
+      if (orders.some(order => order.status === 401 && order.failedTag === sessionTag && order.state === 'pending')) {
+        window.dispatchEvent(new Event('finance-session-expired'))
+      }
+      setDurableOrders(orders.filter(order => !order.replacement &&
+        (order.state === 'pending' || order.state === 'sending' || order.state === 'rejected')))
+      setConfirmedOrders(orders.filter(order => order.state === 'confirmed' && !refreshedOrders.current.has(order.sequence) &&
+        (!order.reconciled || (order.receivedAt ?? 0) >= openedAt)))
+      setPotDeletions(orders.filter(order => order.state === 'confirmed' && order.intent.resource === 'savings-pots' &&
+        order.intent.action === 'delete' && order.receivedAt && Date.now() < order.receivedAt + 10_000 &&
+        !orders.some(restore => restore.sequence > order.sequence && restore.intent.action === 'restore' &&
+          restore.target === order.target && restore.state !== 'rejected' && restore.state !== 'cancelled')))
+      setCanonicalIds(new Map(orders.flatMap(order => order.canonicalId ? [['local:' + order.key, order.canonicalId]] : [])))
+    }
+
+    function send() {
+      navigator.serviceWorker?.controller?.postMessage({ type: 'finance-network', cellular: network?.type === 'cellular' })
+      if (offline || !canUpload() || inFlight || !active) return
+      inFlight = true
+      void synchroniseOrders(() => active && canUpload()).catch(() => {}).finally(() => {
+        inFlight = false
+        void load().catch(() => {})
+      })
+    }
+
+    readingOrders.current = load
+    sendOrders.current = send
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(queueChannel) : null
+    if (channel) channel.onmessage = () => { void load().catch(() => {}) }
+    window.addEventListener('online', send)
+    window.addEventListener('focus', send)
+    document.addEventListener('visibilitychange', send)
+    network?.addEventListener('change', send)
+    const timer = setInterval(send, 15_000)
+    void load().catch(() => {})
+    send()
+    return () => {
+      active = false
+      readingOrders.current = async () => {}
+      sendOrders.current = () => {}
+      channel?.close()
+      clearInterval(timer)
+      window.removeEventListener('online', send)
+      window.removeEventListener('focus', send)
+      document.removeEventListener('visibilitychange', send)
+      network?.removeEventListener('change', send)
+    }
+  }, [owner, offline, openedAt, phase, sessionTag])
+
+  useEffect(() => {
+    if (!owner || offline || phase !== 'active') return
+    const outstanding = confirmedOrders.filter(order => !seenOrders.current.has(order.sequence))
+    for (const order of outstanding) {
+      seenOrders.current.add(order.sequence)
+      const raw = order.payload ? parseFinance(order.payload) : undefined
+      const result = order.group === 'savings-pots' && order.intent.action === 'delete' && raw && typeof raw === 'object'
+        ? { ...raw, serverTime: order.serverDate ?? undefined } : raw
+      const warnings = result && typeof result === 'object' && 'budgetWarnings' in result ? result.budgetWarnings as BudgetWarning[] : []
+      const callback = durableCallbacks.current.get(order.sequence)
+      if (durableCallbacks.current.has(order.sequence) || warnings.length) {
+        notify({ warnings })
+        if (order.group !== 'savings-pots' || order.intent.action !== 'delete') callback?.(result, order.receivedAt ?? Date.now())
+        durableCallbacks.current.delete(order.sequence)
+      }
+    }
+    if (!confirmedOrders.length) return
+    const affected = new Set(confirmedOrders.flatMap(order => affectedQueries({ resource: order.group,
+      linked: order.intent.resource === 'transactions' && 'before' in order.intent ? order.intent.before?.sourceType : undefined })))
+    let active = true
+    void client.invalidateQueries({ queryKey: financeKey(account), predicate: query => affected.has(String(query.queryKey[2])),
+        refetchType: 'all' }, { throwOnError: true }).then(async () => {
+      if (!active) return
+      for (const order of confirmedOrders) refreshedOrders.current.add(order.sequence)
+      await Promise.all(confirmedOrders.map(order => acknowledgeOrder(owner, order.sequence)))
+      await readingOrders.current()
+    }).catch(() => {})
+    return () => { active = false }
+  }, [owner, offline, phase, confirmedOrders, account, client, notify])
+
+  async function persist<Result>(options: SaveOptions<Result>, replace?: number) {
+    if (!sync || !owner || !options.intent || !canAct()) return false
+    let sequence: number
+    try {
+      const command = prepareOfflineOrder(sync, options.intent, options, options.id)
+      sequence = await enqueueOrder(command, replace)
+    } catch {
+      throw new ApiError(507)
+    }
+    durableCallbacks.current.set(sequence, options.onConfirmed as SaveOptions<unknown>['onConfirmed'])
+    await readingOrders.current().catch(() => {})
+    if (navigator.serviceWorker) {
+      void navigator.serviceWorker.ready.then(registration =>
+        (registration as ServiceWorkerRegistration & { sync?: { register: (tag: string) => Promise<void> } }).sync?.register(syncEvent)
+      ).catch(() => {})
+    }
+    sendOrders.current()
+    return true
+  }
 
   function update(change: (current: Operation[]) => Operation[]) {
     records.current = change(records.current)
@@ -518,12 +695,35 @@ export function SaveOperations({ children }: { children: ReactNode }) {
     return true
   }
 
-  return <OperationsContext.Provider value={{ operations, submit, recordKeys }}>
+  const baseline = new Map(client.getQueriesData({ queryKey: financeKey(account) })
+    .map(([key, data]) => [hashKey(key.slice(2)), data]))
+  const resolveId = (id: string) => canonicalIds.get(id) ?? id
+  const visible = [...operations, ...durableOrders.map<Operation>(order => {
+    const intent = order.intent
+    const reconciled = intent.action === 'delete' ? { ...intent, id: resolveId(intent.id) }
+      : intent.action === 'save' && 'categoryId' in intent.value && intent.value.categoryId
+        ? { ...intent, value: { ...intent.value, categoryId: resolveId(intent.value.categoryId) } } as SaveIntent : intent
+    return {
+      sequence: order.sequence, key: 'local:' + order.key, resource: order.group,
+      id: order.creates ? undefined : resolveId(order.target), label: order.label, name: order.name,
+      intent: reconciled, draft: order.draft?.categoryId ? { ...order.draft, categoryId: resolveId(order.draft.categoryId) } : order.draft,
+      durable: order, baselines: baseline,
+      editor: order.state === 'rejected' ? <OfflineOrderReview order={order} target={resolveId(order.target)} /> : undefined,
+      state: order.state === 'rejected' ? 'rejected' : 'pending',
+      error: order.state === 'rejected' ? new ApiError(order.status ?? 409) : undefined,
+    } satisfies Operation
+  })]
+  return <OperationsContext.Provider value={{ operations: visible, submit, persist: owner ? persist : undefined, recordKeys }}>
     {children}
-    {operations.some(showOperation) && <section aria-label={t('Pending changes')} className="sticky bottom-0 z-10 grid max-h-[40dvh] gap-100 overflow-auto rounded-none bg-card p-150">
-      {operations.filter(showOperation).map(operation => <div className="flex flex-wrap items-center gap-100" key={operation.sequence}>
+    {potDeletions.map(order => <UndoConfirmedPot key={order.sequence} order={order} restore={pot => persist({
+      resource: 'savings-pots', id: pot.id, label: 'Undo', name: pot.name,
+      intent: { resource: 'savings-pots', action: 'restore', value: pot },
+    })} />)}
+    {visible.some(showOperation) && <section aria-label={t('Pending changes')} className="sticky bottom-0 z-10 grid max-h-[40dvh] gap-100 overflow-auto rounded-none bg-card p-150">
+      {durableOrders.length > 0 && <p>{t('Pending amounts are estimates. When the network type is unknown, sync may use mobile data.')}</p>}
+      {visible.filter(showOperation).map(operation => <div className="flex flex-wrap items-center gap-100" key={operation.key}>
         <p role={operation.state === 'pending' ? 'status' : 'alert'}>
-          {t(operation.label)}{operation.name ? ' · ' + operation.name : ''} · {t(operation.state === 'pending' ? 'Pending confirmation' :
+          {t(operation.label)}{operation.name ? ' · ' + operation.name : ''} · {t(operation.state === 'pending' ? operation.durable ? 'Saved on this device' : 'Pending confirmation' :
             operation.state === 'refresh' ? 'Could not load data. Please retry.' :
             operation.label === 'Undo' && operation.error instanceof ApiError && operation.error.status === 409 ? 'The undo window has expired.' : errorLabel(operation.error, operation.resource === 'categories' && operation.label === 'Delete'))}
         </p>
@@ -531,6 +731,13 @@ export function SaveOperations({ children }: { children: ReactNode }) {
           <Button type="button" variant="secondary" disabled={phase !== 'active'} onClick={() => void verify(operation)}>{t('Verify')}</Button>}
         {operation.state === 'uncertain' && verified.includes(operation.sequence) &&
           <Button type="button" variant="secondary" onClick={() => setResult(operation)}>{t('Dismiss review')}</Button>}
+        {operation.durable && owner && operation.state === 'rejected' &&
+          <Button type="button" variant="secondary" onClick={() => {
+            void cancelOrder(owner, operation.sequence).then(() => readingOrders.current()).catch(() => {})
+          }}>{t('Dismiss review')}</Button>}
+        {operation.durable?.intent.resource === 'savings-pots' && operation.durable.intent.action === 'delete' &&
+          operation.state === 'pending' && !operation.durable.attempts && owner &&
+          <UndoLocalPot owner={owner} order={operation.durable} onChange={() => void readingOrders.current().catch(() => {})} />}
         {operation.state === 'rejected' && operation.editor &&
           <Button type="button" variant="secondary" disabled={phase !== 'active'} onClick={event => {
             reviewButton.current = event.currentTarget
@@ -567,7 +774,7 @@ export function useSave<Result>(prepare: () => (signal?: AbortSignal) => Promise
   const [error, setError] = useState<unknown>(recovered?.error ?? null)
   const [duplicate, setDuplicate] = useState(false)
   const submitted = useRef(false)
-  function submit() {
+  async function submit() {
     if (!canAct() || submitted.current) return
     let work: ReturnType<typeof prepare>
     try {
@@ -577,7 +784,19 @@ export function useSave<Result>(prepare: () => (signal?: AbortSignal) => Promise
       return
     }
     if (dialog && !dialog.begin()) return
-    if (!operations?.submit(options, work, recovered?.sequence)) {
+    submitted.current = true
+    let accepted: boolean | undefined
+    try {
+      accepted = operations?.persist ? await operations.persist(options, recovered?.sequence)
+        : operations?.submit(options, work, recovered?.sequence)
+    } catch (cause) {
+      setError(cause)
+      submitted.current = false
+      dialog?.fail()
+      return
+    }
+    if (!accepted) {
+      submitted.current = false
       setDuplicate(true)
       dialog?.fail()
       return

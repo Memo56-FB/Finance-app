@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { InputPassword } from '@/components/ui/InputPassword'
 import { api, ApiError } from '@/lib/api/client'
 import { announceSessionChange, currentAccount, useAccessNavigation } from '@/lib/auth/client'
+import { clearDeviceAccount } from '@/lib/finance/device'
 import { safeNext } from '@/lib/auth/types'
 import { credentialErrors, type Credentials } from '@/lib/auth/validation'
 
@@ -31,6 +32,7 @@ export function AccountForm({ register = false, next, unavailable = false }: Pro
     mutationFn: async ({ action, values, remember }: { action: 'account' | 'guest'; values?: Credentials; remember: boolean }) => {
       if (action === 'guest') {
         await api.post('guest')
+        await clearDeviceAccount().catch(() => {})
         announceSessionChange()
         await navigate(target)
         return
@@ -54,6 +56,7 @@ export function AccountForm({ register = false, next, unavailable = false }: Pro
           setError('Your session expired. Please sign in again.')
           return
         }
+        await clearDeviceAccount().catch(() => {})
         announceSessionChange()
         await navigate(target)
       }
@@ -97,10 +100,13 @@ export function AccountForm({ register = false, next, unavailable = false }: Pro
             {invalid && <p id={field + '-error'} className="text-preset-5 text-red">{t(fieldMessages[field])}</p>}
           </div>
         })}
-        {!register && !confirming && <label className="inline-flex min-h-11 w-fit cursor-pointer items-center gap-100 text-preset-4 text-ink has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
-          <input type="checkbox" name="remember-me" value="true" className="h-4 w-4 accent-green [[data-theme=light]_&]:accent-theme-2" />
-          {t('Remember me')}
-        </label>}
+        {!register && !confirming && <div>
+          <label className="inline-flex min-h-11 w-fit cursor-pointer items-center gap-100 text-preset-4 text-ink has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
+            <input type="checkbox" name="remember-me" value="true" aria-describedby="remember-offline" className="h-4 w-4 accent-green [[data-theme=light]_&]:accent-theme-2" />
+            {t('Remember me')}
+          </label>
+          <p id="remember-offline" className="text-preset-5 text-ink-muted">{t('Anyone using this unlocked browser can open your saved data for up to 30 days.')}</p>
+        </div>}
         <Button type="submit" aria-busy={mutation.isPending && mutation.variables?.action === 'account'}>
           {t(confirming ? 'Retry session check' : register ? 'Create Account' : 'Login')}
           {mutation.isPending && mutation.variables?.action === 'account' && <Skeleton className="ml-2 size-3 rounded-none opacity-70"/>}

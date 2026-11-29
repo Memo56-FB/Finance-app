@@ -54,7 +54,8 @@ export function PreferencesBar({ authPage = false }: { authPage?: boolean }) {
     try {
       savePreference(document, value, location.protocol === 'https:')
       toast.dismiss('preference-error')
-      startTransition(() => router.refresh())
+      if (locale.changeLocalLanguage) locale.changeLocalLanguage(value)
+      else startTransition(() => router.refresh())
     } catch { toast.error(<Text id="Could not save preferences."/>,{toastId:'preference-error',role:'alert',autoClose:false}) }
   }
   function changeTheme(value: string) {
