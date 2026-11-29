@@ -156,6 +156,21 @@ affect future scheduling; cancellation preserves paid history. Correct a histori
 expense through transactions. Deleting it or changing its sign can mark an occurrence
 VOID; the browser does not recreate it, and subsequent conflicts belong to Spring.
 
+## Deferred write protocol
+
+Spring advertises protocol version 1 with `X-Finance-Sync` and supplies
+`X-Finance-Account` and `X-Finance-Time-Zone` on authenticated financial responses.
+The server-rendered entry reads these headers from its existing financial request.
+The gateway retains session, same-origin and CSRF checks for deferred writes and
+requires an `x-finance-session` bound to the current cookie before forwarding an
+`Idempotency-Key`. Use the same UUID and content for a retry. Supply a quoted
+`revision` in `If-Match` for a versioned edit or deletion. An effective date on
+a deposit, withdrawal or manual recurring payment uses `X-Finance-Effective-Date`.
+Keep Spring's receipt protocol deployed while installed clients have pending writes.
+For a staged rollback, set `FINANCE_SYNC_PAUSED=1` in Next to pause keyed writes
+while still accepting captures on device. Resume by restoring the gateway
+configuration after Spring's receipt and revision migrations are available.
+
 ## Verification
 
 `pnpm test` covers money/DTOs, security boundaries, queries and interactions.
@@ -173,5 +188,13 @@ the browser suite observes a controlled server payment without generating one.
 Run `FINANCE_SMOKE_ORIGIN=http://localhost:3220 node tests/integration/finance-real.mjs`
 against that isolated environment (the smoke uses UTC as the backend business zone).
 
-Review changes before authorizing atomic commits. This integration has no additional
-schema migration; reverting the frontend does not undo already confirmed writes.
+Run `FINANCE_SMOKE_ORIGIN=http://localhost:3220 node tests/integration/pwa-local.mjs`
+against a production build for IndexedDB, the service worker, deferred writes,
+and account isolation. Add `FINANCE_TEST_UPGRADE=1` to exercise the worker update
+and simulated gateway pause. Add `FINANCE_TEST_PUSH=1` when Spring has test VAPID
+configuration to exercise subscription and permission flows without delivering a
+notification to an actual device.
+
+Apply the backend migrations before enabling queued writes. During a frontend
+rollback, keep the receipt protocol available so installed clients can recover
+the canonical results of writes that already committed.
