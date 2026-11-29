@@ -3,7 +3,7 @@ import { FieldSkeleton } from './Loading'
 
 import { useId } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { validId } from '@/lib/api/finance-json'
+import { editableFinanceId } from '@/lib/finance/offline-order'
 import { ApiError } from '@/lib/api/client'
 import { useFinance } from '@/lib/finance/AccountScope'
 import { categoryOptions } from '@/lib/finance/categories'
@@ -35,7 +35,7 @@ export function CategoryField({ value, onChange, original, error, nullable = fal
   const query = useQuery(queries.categories())
   const { t } = useI18n()
   const categories = useCategoryView(query.data)
-  const options = categoryOptions(categories?.filter(category => validId(category.id)) ?? []).filter(option => !excludedIds?.has(option.value))
+  const options = categoryOptions(categories?.filter(category => editableFinanceId(category.id)) ?? []).filter(option => !excludedIds?.has(option.value))
   if (original && !options.some(option => option.value === original.id)) options.push({ value: original.id, label: `${original.name} (${t('Inactive category')})` })
   if (nullable) options.unshift({ value: 'none', label: t('No category') })
   return <>

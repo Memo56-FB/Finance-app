@@ -9,7 +9,7 @@ export type SaveIntent =
   | ({ resource: 'budgets' } & (Remove | { action: 'save'; before?: Budget; value: BudgetFields }))
   | ({ resource: 'categories' } & (Remove | Upsert<Category>))
   | ({ resource: 'transactions' } & (Upsert<Transaction> | (Remove & { before?: Transaction })))
-  | ({ resource: 'savings-pots' } & (Remove | Upsert<Pot> | { action: 'restore'; value: Pot } | { action: 'move'; before: Pot; delta: bigint }))
+  | ({ resource: 'savings-pots' } & ((Remove & { before?: Pot }) | Upsert<Pot> | { action: 'restore'; value: Pot } | { action: 'move'; before: Pot; delta: bigint }))
   | ({ resource: 'recurring-payments' } & ((Remove & { before?: RecurringPayment }) | Upsert<RecurringPayment> | { action: 'pay'; before: RecurringPayment }))
   | { resource: 'settings'; action: 'save'; value: CutSettings }
 

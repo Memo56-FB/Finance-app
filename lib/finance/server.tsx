@@ -16,6 +16,7 @@ import { ApiError } from '@/lib/api/client'
 import { parseFinance } from '@/lib/api/finance-json'
 import { validMonth } from '@/lib/api/finance-path'
 import { financialServices } from './services'
+import { financeSyncMetadata, type FinanceSyncMetadata } from './sync-metadata'
 import { financeQueries, filtersFromURL, recentTransactionFilters } from './queries'
 import { destination, type SearchParams } from '@/lib/auth/types'
 import type { Section } from './types'
@@ -36,24 +37,28 @@ export async function FinanceEntry({ path, section, searchParams }: { path: stri
   const returnTo = destination(path, params)
   const login = '/login?' + new URLSearchParams({ next: returnTo })
   if (!session) redirect(login)
+  if (jar.get('finance-signing-out')?.value === sessionTag(session)) redirect(login)
 
   return <Suspense fallback={<div className="grid gap-400 p-300">
     <PageHeader title={sectionTitles[section]} />
     <LoadingRegion><CardsSkeleton /></LoadingRegion>
   </div>}>
-    <AuthorizedEntry session={session} section={section} params={params} returnTo={returnTo} />
+    <AuthorizedEntry session={session} remembered={jar.get('finance-remembered')?.value}
+      section={section} params={params} returnTo={returnTo} />
   </Suspense>
 }
 
-async function AuthorizedEntry({ session, section, params, returnTo }: {
-  session: string; section: Section; params: SearchParams; returnTo: string
+async function AuthorizedEntry({ session, remembered, section, params, returnTo }: {
+  session: string; remembered?: string; section: Section; params: SearchParams; returnTo: string
 }) {
   const tag = sessionTag(session)
-  const client = await loadFinanceSection(session, tag, section, params).catch(error => {
+  const [rememberedTag, rememberedUntil] = remembered?.split('.') ?? []
+  const expires = rememberedTag === tag && /^\d{13}$/.test(rememberedUntil ?? '') ? Number(rememberedUntil) : 0
+  const loaded = await loadFinanceSection(session, tag, section, params).catch(error => {
     if (error instanceof ApiError && error.status === 401) redirect('/login?' + new URLSearchParams({ next: returnTo }))
     return null
   })
-  if (!client) {
+  if (!loaded) {
     const [pathname, query] = returnTo.split('?')
     return <main className="p-300">
       <p role="alert"><Text id="Authentication is unavailable. Please retry." /></p>
@@ -64,20 +69,22 @@ async function AuthorizedEntry({ session, section, params, returnTo }: {
     </main>
   }
 
-  const state = dehydrate(client, {
+  const state = dehydrate(loaded.client, {
     shouldDehydrateQuery: query => defaultShouldDehydrateQuery(query) || query.state.status === 'pending',
   })
-  return <FinanceShell kind="account">
-    <AccountScope key={tag} account={tag} sessionTag={tag}>
+  return <FinanceShell kind="account" sessionTag={tag}>
+    <AccountScope key={tag} account={tag} sessionTag={tag} sync={loaded.sync} rememberedUntil={expires}>
       <HydrationBoundary state={state}><SaveOperations><FinanceView guest={false} /></SaveOperations></HydrationBoundary>
     </AccountScope>
   </FinanceShell>
 }
 
 export async function loadFinanceSection(session: string, account: string, section: Section, params: SearchParams) {
+  let sync: FinanceSyncMetadata | undefined
   const source = financialServices(async (path, signal) => {
     const response = await upstreamPath('/api/' + path, { headers: { Cookie: 'JSESSIONID=' + encodeURIComponent(session) }, signal })
     if (!response.ok) throw new ApiError(response.status)
+    sync ??= financeSyncMetadata(response.headers)
     return parseFinance(await response.text())
   })
   const queries=financeQueries(account,source)
@@ -104,5 +111,5 @@ export async function loadFinanceSection(session: string, account: string, secti
     void client.prefetchQuery(queries.transactions(recentTransactionFilters))
   }
   await required
-  return client
+  return { client, sync }
 }

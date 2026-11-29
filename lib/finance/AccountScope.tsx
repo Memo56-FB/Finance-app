@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'react-toastify'
 import { ApiError, bindFinanceSession } from '@/lib/api/client'
@@ -10,11 +10,16 @@ import { Button } from '@/components/ui/button'
 import { Money, Text } from '@/lib/i18n/client'
 import { financeKey, financeQueries } from './queries'
 import type { BudgetWarning } from './types'
+import type { FinanceSyncMetadata } from './sync-metadata'
+import { clearDeviceAccount, persistSnapshots, restoreSnapshots, saveDeviceAccount } from './device'
 
 type Phase = 'checking' | 'active' | 'unavailable' | 'leaving'
 type Notice = { warnings: BudgetWarning[] }
 type AccountSession = {
   account: string
+  sessionTag: string
+  sync?: FinanceSyncMetadata
+  offline: boolean
   phase: Phase
   canAct: () => boolean
   concealed: boolean
@@ -24,8 +29,19 @@ type AccountSession = {
   notify: (notice: Notice) => void
 }
 const AccountContext = createContext<AccountSession | null>(null)
+function subscribeOnline(update: () => void) {
+  window.addEventListener('online', update)
+  window.addEventListener('offline', update)
+  return () => {
+    window.removeEventListener('online', update)
+    window.removeEventListener('offline', update)
+  }
+}
 
-export function AccountScope({ account, sessionTag, children }: { account: string; sessionTag: string; children: React.ReactNode }) {
+export function AccountScope({ account, sessionTag, sync, rememberedUntil = 0, offline = false, children }: {
+  account: string; sessionTag: string; sync?: FinanceSyncMetadata; rememberedUntil?: number; offline?: boolean
+  children: React.ReactNode
+}) {
   const client = useQueryClient()
   const navigate = useAccessNavigation()
   const [phase, setPhase] = useState<Phase>('active')
@@ -36,6 +52,21 @@ export function AccountScope({ account, sessionTag, children }: { account: strin
   const canAct = () => access.current === 'active'
 
   useLayoutEffect(() => bindFinanceSession(sessionTag), [sessionTag])
+  const owner = sync?.owner
+  const timeZone = sync?.timeZone
+  const noNetwork = useSyncExternalStore(subscribeOnline, () => !navigator.onLine, () => false)
+  useEffect(() => {
+    if (!offline && owner && timeZone && process.env.NODE_ENV === 'production') {
+      const device = { owner, timeZone, tag: sessionTag, rememberedUntil }
+      void saveDeviceAccount(device).catch(() => {})
+      void restoreSnapshots(client, device).catch(() => {})
+      const queries = financeQueries(account)
+      void Promise.all([client.prefetchQuery(queries.categories()), client.prefetchQuery(queries.pots()),
+        client.prefetchQuery(queries.budgets()), client.prefetchQuery(queries.settings())])
+      if (navigator.storage?.persist) void navigator.storage.persist().catch(() => {})
+      return persistSnapshots(client, device)
+    }
+  }, [account, client, offline, owner, timeZone, sessionTag, rememberedUntil])
   const [hidden, setHidden] = useState(false)
 
   useEffect(() => {
@@ -87,6 +118,7 @@ export function AccountScope({ account, sessionTag, children }: { account: strin
           if (!identity) {
             // A fresh server render distinguishes guest mode from an expired session.
             leave()
+            await clearDeviceAccount(sessionTag).catch(() => {})
             void navigate(window.location.pathname + window.location.search)
             return
           }
@@ -135,7 +167,7 @@ export function AccountScope({ account, sessionTag, children }: { account: strin
 
   if (phase === 'leaving') return null
   return <AccountContext.Provider value={{
-    account, phase, canAct, concealed: hidden,
+    account, sessionTag, sync, phase, canAct, offline: offline || noNetwork, concealed: hidden,
     operationSignal: () => operationController.current?.signal,
     whenVerified: () => canAct() ? Promise.resolve(true) : (verification.current?.promise ?? Promise.resolve(false)),
     retry: () => retryCheck.current(),
@@ -169,10 +201,10 @@ export function useFinance() {
   const context = useContext(AccountContext)
   if (!context) throw new Error('AccountScope is required')
   const client = useQueryClient()
-  const { account, canAct, phase } = context
+  const { account, canAct, phase, offline } = context
   return {
     ...context,
-    queries: financeQueries(account, undefined, phase === 'active'),
+    queries: financeQueries(account, undefined, phase === 'active' && !offline),
     refresh: () => canAct() ? client.invalidateQueries({ queryKey: financeKey(account) }) : Promise.resolve(),
   }
 }

@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useSyncExternalStore, useRef } from 'react'
+import { useEffect, useSyncExternalStore, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'react-toastify'
 import Link from 'next/link'
@@ -8,14 +8,33 @@ import { SignOut } from '@phosphor-icons/react/dist/ssr'
 import { Text, useI18n } from '@/lib/i18n/client'
 import { api } from '@/lib/api/client'
 import { announceSessionChange, sessionChannel, useAccessNavigation } from './client'
+import { clearDeviceAccount, deferDeviceLogout, readDeviceAccount } from '@/lib/finance/device'
+import { clearDevicePush, readDevicePush } from '@/lib/finance/device-push'
+import { listOrders, queueChannel } from '@/public/finance-queue.mjs'
 import type { Access } from './types'
 
 const subscribe = () => () => {}
-export function SessionControls({ access }: { access: Pick<Access, 'kind'> }) {
+export function SessionControls({ access, sessionTag }: { access: Pick<Access, 'kind'>; sessionTag?: string }) {
   const { t } = useI18n()
   const ready = useSyncExternalStore(subscribe, () => true, () => false)
   const navigate = useAccessNavigation()
   const leaving = useRef(false)
+  const [pending, setPending] = useState(0)
+  useEffect(() => {
+    if (access.kind !== 'account' || process.env.NODE_ENV !== 'production') return
+    let active = true
+    const read = async () => {
+      const device = await readDeviceAccount()
+      if (!device || device.tag !== sessionTag) return
+      const orders = await listOrders(device.owner)
+      if (active) setPending(orders.filter(order => ['pending', 'sending', 'rejected'].includes(order.state) && !order.replacement).length)
+    }
+    const update = () => { void read().catch(() => {}) }
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(queueChannel) : null
+    if (channel) channel.onmessage = update
+    update()
+    return () => { active = false; channel?.close() }
+  }, [access.kind, sessionTag])
   useEffect(() => {
     if (access.kind !== 'guest' || typeof BroadcastChannel !== 'function') return
     const channel = new BroadcastChannel(sessionChannel)
@@ -39,8 +58,20 @@ export function SessionControls({ access }: { access: Pick<Access, 'kind'> }) {
   const logout = useMutation({
     mutationFn: async () => {
       leaving.current = true
+      const device = access.kind === 'account' ? await readDeviceAccount().catch(() => undefined) : undefined
+      const push = device ? await readDevicePush().catch(() => undefined) : undefined
+      const installation = device && device.tag === sessionTag && push?.owner === device.owner ? push.installation : undefined
       if (access.kind === 'guest') await api.delete('guest')
-      else await api.post('logout')
+      else if (!navigator.onLine && sessionTag && await deferDeviceLogout(sessionTag, installation)) {
+        if (installation) await clearDevicePush().catch(() => {})
+        announceSessionChange()
+        await navigate('/login')
+        return
+      } else await api.post('logout', undefined, sessionTag ? {
+        headers: { 'x-finance-session': sessionTag, ...(installation ? { 'X-Finance-Installation': installation } : {}) },
+      } : undefined)
+      if (installation) await clearDevicePush().catch(() => {})
+      await clearDeviceAccount(sessionTag).catch(() => {})
       announceSessionChange()
       await navigate('/login')
     },
@@ -51,6 +82,7 @@ export function SessionControls({ access }: { access: Pick<Access, 'kind'> }) {
       <button type="button" aria-label={t('Log out')} title={t('Log out')} aria-busy={logout.isPending} disabled={!ready || logout.isPending} className="flex h-[45px] w-[45px] shrink-0 items-center justify-center rounded-md text-ink hover:bg-line focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:opacity-50" onClick={() => logout.mutate()}>
         {logout.isPending ? <Skeleton className="size-6"/> : <SignOut size={24} aria-hidden="true" />}
       </button>
+      {pending > 0 && <p role="status">{t('{count} changes saved on this device').replace('{count}', String(pending))}</p>}
       {access.kind === 'guest' && <Link href="/login" className="underline">{t('Login')}</Link>}
     </div>
   </div>

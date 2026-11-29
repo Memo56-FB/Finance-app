@@ -4,9 +4,11 @@ import type { ReactNode } from 'react'
 import { createI18n, type Messages } from './index'
 import type { Preferences } from './preferences'
 import type { MoneyValue } from '@/lib/finance/money'
-const Context = createContext<ReturnType<typeof createI18n> | null>(null)
-export function PreferencesProvider({ preferences, messages, children }: { preferences: Preferences; messages: Messages; children: ReactNode }) {
-  const value = useMemo(() => createI18n(preferences, messages), [preferences, messages])
+const Context = createContext<(ReturnType<typeof createI18n> & { changeLocalLanguage?: (value: string) => void }) | null>(null)
+export function PreferencesProvider({ preferences, messages, children, changeLocalLanguage }: {
+  preferences: Preferences; messages: Messages; children: ReactNode; changeLocalLanguage?: (value: string) => void
+}) {
+  const value = useMemo(() => ({ ...createI18n(preferences, messages), changeLocalLanguage }), [preferences, messages, changeLocalLanguage])
   return <Context.Provider value={value}>{children}</Context.Provider>
 }
 export function useI18n() {

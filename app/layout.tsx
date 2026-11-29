@@ -6,6 +6,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { minecraft } from "./ui/fonts";
 import { SpeedInsights } from "@vercel/speed-insights/next"
+import { RegisterFinanceWorker } from './ui/RegisterFinanceWorker'
 
 export const metadata: Metadata = {
   title: "finance",
@@ -29,6 +30,7 @@ export default async function RootLayout({
       <body className={`${minecraft.variable} font-sans relative h-dvh w-full flex flex-col bg-background text-foreground`}>
         <QueryProvider>
         <PreferencesProvider preferences={{ language: locale.language }} messages={locale.messages}>
+          <RegisterFinanceWorker />
           <div className="flex flex-1 min-h-0 flex-col">{children}</div>
           <Notifications />
         </PreferencesProvider>

@@ -1,4 +1,5 @@
 import { isLosslessNumber, LosslessNumber, parse, stringify } from 'lossless-json'
+import { randomUUID } from 'node:crypto'
 
 const accounts=new Map()
 const today='2027-03-20',currentMonth='2027-03'
@@ -8,17 +9,30 @@ const money=value=>{const abs=value<0n?-value:value;return `${value<0n?'-':''}${
 const encode=value=>stringify(value,(key,item)=>item !== null && numeric.has(key) ? new LosslessNumber(String(item)) : item)
 const decode=body=>parse(body,(key,value)=>isLosslessNumber(value) ? value.value : value)
 function account(username) {
-  if(!accounts.has(username)) accounts.set(username,{next:1n,categories:[],transactions:[],budgets:[],pots:[],recurring:[],occurrences:[],settings:{frequency:'MONTHLY',startDay:1}})
+  if(!accounts.has(username)) accounts.set(username,{next:1n,categories:[],transactions:[],budgets:[],pots:[],recurring:[],occurrences:[],receipts:new Map(),settings:{frequency:'MONTHLY',startDay:1,revision:'default'}})
   return accounts.get(username)
 }
 export function handleFinance(req,res,session,body) {
-  const send=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(data === undefined?'':encode(data))}
+  const reply=(status,payload,location)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store',...(location?{Location:location}:{}),...(session?.username?{
+    'X-Finance-Sync':'1','X-Finance-Account':session.username,'X-Finance-Time-Zone':'America/Mexico_City',
+  }:{})});res.end(payload)}
+  const key=req.method==='GET'?undefined:req.headers['idempotency-key']
+  const fingerprint=JSON.stringify([req.method,req.url,req.headers['if-match'],req.headers['x-finance-effective-date'],body])
+  const send=(status,data)=>{
+    const payload=data === undefined?'':encode(data)
+    const location=status===201 && data?.id ? req.url+'/'+data.id : undefined
+    if(key && session?.username && status>=200 && status<300) account(session.username).receipts.set(key,{status,payload,fingerprint,location})
+    return reply(status,payload,location)
+  }
   if(!session?.username)return send(401)
   const db=account(session.username),url=new URL(req.url,'http://fixture'),[resource,id,action,monthArg]=url.pathname.replace(/^\/api\//,'').split('/'),method=req.method
   const next=()=>String(db.next++)
   const problem=(status,field)=>send(status,{status,errors:field?[{field}]:[]})
   if(url.pathname === '/__finance/next-id') {db.next=BigInt(JSON.parse(body).id);return send(204)}
   if(method !== 'GET' && req.headers['x-csrf-token'] !== session.token && !url.pathname.startsWith('/__finance/'))return send(403)
+  const receipt=db.receipts.get(key)
+  if(receipt) return receipt.fingerprint===fingerprint?reply(receipt.status,receipt.payload,receipt.location):problem(409)
+  const expected=req.headers['if-match']
   let data={}
   try {if(body)data=decode(body)}catch{return problem(400)}
   const active=list=>list.filter(row=>!row.deleted)
@@ -26,7 +40,7 @@ export function handleFinance(req,res,session,body) {
   const categoryName=key=>db.categories.find(row=>row.id === key)?.name ?? null
   const txView=row=>({...row,categoryName:categoryName(row.categoryId),budgetWarnings:[]})
   const newTx=(name,categoryId,amount,sourceType='MANUAL',potId=null,recurringPaymentId=null,occurrenceId=null)=>{
-    const row={id:next(),name,categoryId,categoryName:categoryName(categoryId),transactionDate:today,amount,sourceType,potId,potName:db.pots.find(pot=>pot.id === potId)?.name ?? null,recurringPaymentId,occurrenceId,openingBalance:false,budgetWarnings:[]}
+    const row={id:next(),revision:randomUUID(),name,categoryId,categoryName:categoryName(categoryId),transactionDate:today,amount,sourceType,potId,potName:db.pots.find(pot=>pot.id === potId)?.name ?? null,recurringPaymentId,occurrenceId,openingBalance:false,budgetWarnings:[]}
     db.transactions.push(row);return row
   }
   const month=url.searchParams.get('month')
@@ -53,7 +67,13 @@ export function handleFinance(req,res,session,body) {
   }
   if(url.pathname === '/__finance/job') {for(const row of active(db.recurring))if(scheduled(row,currentMonth) && !occurrence(row,currentMonth))pay(row,currentMonth);return send(204)}
   if(resource === 'financial-summary') {
-    if(id === 'settings') {if(method === 'PUT') db.settings={frequency:data.frequency,startDay:Number(data.startDay)};return send(200,db.settings)}
+    if(id === 'settings') {
+      if(method === 'PUT') {
+        if(expected && expected!==JSON.stringify(db.settings.revision)) return problem(412)
+        db.settings={frequency:data.frequency,startDay:Number(data.startDay),revision:randomUUID()}
+      }
+      return send(200,db.settings)
+    }
     const start=db.settings.startDay,semi=db.settings.frequency === 'SEMIMONTHLY',day=semi && start<=5 && Number(today.slice(8))>=start+15?start+15:start
     const periodStart=month ? month+'-01' : `2027-03-${String(Math.min(day,31)).padStart(2,'0')}`
     const periodEnd=month ? month+'-'+new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).getUTCDate() : semi && day === start?`2027-03-${String(start+14).padStart(2,'0')}`:start === 1?'2027-03-31':`2027-04-${String(start-1).padStart(2,'0')}`
@@ -69,6 +89,7 @@ export function handleFinance(req,res,session,body) {
   if(!collection)return send(404)
   let row=id?collection.find(item=>item.id === id):undefined
   if(id && !row)return send(404)
+  if(expected && row && !action && expected!==JSON.stringify(row.revision))return problem(412)
   if(row?.deleted && !(resource === 'savings-pots' && ['DELETE','POST'].includes(method)))return send(404)
   if(resource === 'savings-pots' && action) {
     if(action === 'restore') {if(row.deleted && Date.now()>=Date.parse(row.restoreUntil))return problem(409);delete row.deleted;return send(200,row)}
@@ -86,6 +107,7 @@ export function handleFinance(req,res,session,body) {
       if(row.occurrenceId) db.occurrences.find(item=>item.id === row.occurrenceId).status='VOID'
     }
     row.deleted=true
+    row.revision=randomUUID()
     if(resource === 'savings-pots') {row.deletedAt ??= new Date().toISOString();row.restoreUntil ??= new Date(Date.parse(row.deletedAt)+10_000).toISOString();return send(200,{id,deletedAt:row.deletedAt,restoreUntil:row.restoreUntil})}
     return send(204)
   }
@@ -109,7 +131,7 @@ export function handleFinance(req,res,session,body) {
       if(resource !== 'transactions')collection.push(row)
       if(resource === 'savings-pots')row.balance='0.00'
     }
-    Object.assign(row,data,...(name?[{name}]:[]))
+    Object.assign(row,data,...(name?[{name}]:[]),{revision:randomUUID()})
     if(resource === 'recurring-payments')Object.assign(row,{totalInstallments:row.type === 'SUBSCRIPTION'?null:Number(row.totalInstallments),intervalMonths:Number(data.intervalMonths ?? 1),billingDay:Number(row.firstDueDate.slice(8))})
     return send(method === 'POST'?201:200,resource === 'budgets'?budgetView(row):resource === 'recurring-payments'?recurringView(row):resource === 'transactions'?{...txView(row),budgetWarnings:warnings(row)}:row)
   }
